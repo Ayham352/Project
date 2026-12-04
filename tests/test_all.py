@@ -283,6 +283,26 @@ class BaselineTests(SharedBehaviour, Base):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM logins")[0][0], 1)
 
 
+class LatencyRelayTests(unittest.TestCase):
+    def test_relay_adds_the_round_trip_it_promises(self):
+        import time
+        from app.db import connect
+        from bench.latency import DelayRelay
+        host = os.environ.get("DB_HOST", "127.0.0.1")
+        host = "127.0.0.1" if host == "localhost" else host
+        with DelayRelay(host, int(os.environ.get("DB_PORT", "3306")), rtt_ms=20) as relay:
+            conn = connect("modern", "127.0.0.1", relay.port)
+            cur = conn.cursor()
+            t0 = time.perf_counter()
+            cur.execute("SELECT 1")
+            self.assertEqual(cur.fetchall(), [(1,)])
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            cur.close()
+            conn.close()
+        self.assertGreaterEqual(elapsed_ms, 19)         # one 20 ms round trip, at least
+        self.assertLess(elapsed_ms, 200)
+
+
 class SetupTests(unittest.TestCase):
     def test_setup_fills_in_random_secrets(self):
         import app.setup as setup

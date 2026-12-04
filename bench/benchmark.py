@@ -26,6 +26,7 @@ from app.db import connect, get_repo
 from app.game import play_turn
 from app.repo_modern import to_inet6
 from app.schema import reset
+from bench.latency import DelayRelay
 
 N_PLAYERS = int(os.environ.get("BENCH_PLAYERS", 1000))
 N_GAMES = int(os.environ.get("BENCH_GAMES", 100_000))
@@ -33,6 +34,8 @@ N_LOGINS = int(os.environ.get("BENCH_LOGINS", 200_000))
 N_PLAYED = int(os.environ.get("BENCH_PLAYED", 300))
 N_MIGRATION = int(os.environ.get("BENCH_MIGRATION_ROWS", 300_000))
 REPEATS = int(os.environ.get("BENCH_REPEATS", 3))
+N_LATENCY_GAMES = int(os.environ.get("BENCH_LATENCY_GAMES", 30))
+LATENCY_RTTS_MS = (0, 1, 5)          # simulated round trips: same host, same rack, same region
 SEED = 42
 ROOT = Path(__file__).resolve().parent.parent
 MODES = ("modern", "baseline")
@@ -482,6 +485,88 @@ def bench_migrations():
     return {"rows": N_MIGRATION, "algorithms": summary, "impossible_instant_change": impossible}
 
 
+# ---------- 7b. what a network round trip costs (RETURNING) -------------------------
+def _play_games(repo, a, b, rng, n_games):
+    """Play n full games; return the time of each move."""
+    timings = []
+    for _ in range(n_games):
+        game_id = repo.create_game(2, a)
+        repo.join_game(game_id, b)
+        repo.start_game(game_id)
+        turn = 0
+        while True:
+            t0 = time.perf_counter()
+            result = play_turn(repo, game_id, (a, b)[turn % 2], roll=rng.randint(1, 6))
+            timings.append(time.perf_counter() - t0)
+            turn += 1
+            if result["won"]:
+                break
+    return timings
+
+
+def bench_latency(repeats):
+    """Moves through a relay that adds 0, 1 or 5 ms per round trip.
+
+    Each version plays the same seeded games, so both make the same moves;
+    modern needs one round trip fewer per move, so it should save about one RTT.
+    """
+    host = os.environ.get("DB_HOST", "127.0.0.1")
+    host = "127.0.0.1" if host == "localhost" else host
+    target = (host, int(os.environ.get("DB_PORT", "3306")))
+    out = {}
+    for rtt in LATENCY_RTTS_MS:
+        with DelayRelay(*target, rtt_ms=rtt) as relay:   # the real cost of one round trip
+            conn = connect("modern", "127.0.0.1", relay.port)
+            cur = conn.cursor()
+            pings = []
+            for _ in range(100):
+                t0 = time.perf_counter()
+                cur.execute("SELECT 1")
+                cur.fetchall()
+                pings.append(time.perf_counter() - t0)
+            cur.close()
+            conn.close()
+        measured_rtt = statistics.median(pings) * 1000
+        per_mode = {}
+        for mode in MODES:
+            runs = []
+            for r in range(repeats):
+                with DelayRelay(*target, rtt_ms=rtt) as relay:
+                    repo = get_repo(mode, "127.0.0.1", relay.port)
+                    cur = repo.conn.cursor()
+                    cur.execute("SELECT player_id FROM players ORDER BY player_id LIMIT 2")
+                    a, b = [row[0] for row in cur.fetchall()]
+                    cur.close()
+                    timings = _play_games(repo, a, b, random.Random(SEED + r), N_LATENCY_GAMES)
+                    repo.conn.close()
+                runs.append(statistics.median(timings) * 1000)
+            per_mode[mode] = {"ms_per_move": stats(runs), "moves_per_run": len(timings)}
+        saved = per_mode["baseline"]["ms_per_move"]["median"] - per_mode["modern"]["ms_per_move"]["median"]
+        out[str(rtt)] = {**per_mode, "saved_ms": saved, "measured_rtt_ms": measured_rtt,
+                         "saved_in_round_trips": saved / measured_rtt}
+    return {"rtts_ms": list(LATENCY_RTTS_MS), "games_per_run": N_LATENCY_GAMES, "runs": out}
+
+
+def latency_only():
+    """Run only the network test and merge it into the saved results."""
+    path = ROOT / "results" / "results.json"
+    results = json.loads(path.read_text())
+    for mode in MODES:
+        reset(mode)
+        conn = connect(mode)
+        cur = conn.cursor()
+        cur.executemany("INSERT INTO players (username, password_hash) VALUES (%s, 'x')",
+                        [("user0",), ("user1",)])
+        cur.close()
+        conn.close()
+    results["latency"] = bench_latency(min(REPEATS, 3))
+    path.write_text(json.dumps(results, indent=2, default=str))
+    (ROOT / "results" / "results.md").write_text(to_markdown(results))
+    for mode in MODES:
+        reset(mode)
+    print((ROOT / "results" / "results.md").read_text())
+
+
 # ---------- 8. schema scripts ---------------------------------------------------------------
 def schema_script_facts():
     out = {}
@@ -556,6 +641,8 @@ def main():
             "distinct": nw[0]["distinct"]["count"],
             "distinct_ms": stats(n["distinct"]["ms"] for n in nw)}
 
+    print("network round trips ...", flush=True)
+    results["latency"] = bench_latency(min(REPEATS, 3))
     print("UUID control ...", flush=True)
     runs = [bench_uuid_control() for _ in range(REPEATS)]
     results["uuid_control"] = {k: {"type": runs[0][k]["type"], "source": runs[0][k]["source"],
@@ -633,6 +720,20 @@ def to_markdown(r):
     L.append(f"| Time per move (ms, {m['moves']:,} moves) | {ms(m['ms_per_move'], digits=3)} | "
              f"{ms(b['ms_per_move'], digits=3)} |")
 
+    if "latency" in r:
+        lt = r["latency"]
+        L += ["", f"### 4b. One move when each round trip to the server costs more "
+                  f"({lt['games_per_run']} games per run, median ± sd)", "",
+              "Simulated with `bench/latency.py`, a relay that delays every packet. "
+              "\"Measured round trip\" is one `SELECT 1` through the relay (median of 100).", "",
+              "| Added delay | Measured round trip | Modern (ms per move) | Baseline (ms per move) | "
+              "Saved per move | Saved, in round trips |", "|---|---|---|---|---|---|"]
+        for rtt in lt["rtts_ms"]:
+            x = lt["runs"][str(rtt)]
+            L.append(f"| {rtt} ms | {x['measured_rtt_ms']:.2f} ms | "
+                     f"{ms(x['modern']['ms_per_move'], digits=2)} | "
+                     f"{ms(x['baseline']['ms_per_move'], digits=2)} | {x['saved_ms']:.2f} ms | "
+                     f"{(str(round(x['saved_in_round_trips'], 2)) if rtt else '–')} |")
     e = r["explain"]
     L += ["", f"### 5. Network search and distinct addresses ({r['sizes']['logins']:,} logins)", "",
           "| | Modern | Baseline |", "|---|---|---|"]
@@ -699,7 +800,9 @@ def to_markdown(r):
 
 if __name__ == "__main__":
     import sys
-    if sys.argv[1:] == ["--report-only"]:      # rebuild results.md from results.json
+    if sys.argv[1:] == ["--latency-only"]:       # just the network test, merged in
+        latency_only()
+    elif sys.argv[1:] == ["--report-only"]:      # rebuild results.md from results.json
         saved = json.loads((ROOT / "results" / "results.json").read_text())
         (ROOT / "results" / "results.md").write_text(to_markdown(saved))
         print((ROOT / "results" / "results.md").read_text())

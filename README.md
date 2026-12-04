@@ -28,7 +28,7 @@ All numbers are medians of **5 runs** on one machine ([full report](results/resu
 |---|---|---|
 | `UUID` | `games` table **62% smaller** (10.5 vs 27.6 MB), the table that refers to it 35% smaller, game inserts **2.5× faster**. No id code in the app. | Server `UUID()` values are predictable, so they are not secret codes. |
 | `INET6` | Correct answers in plain SQL, where text gets sorting, network ranges and `COUNT(DISTINCT)` wrong. A narrow network search uses the index: **2.3 ms vs 844 ms**. Counting distinct addresses is **32× faster**. Garbage is refused. | Space: only 7% smaller here; for IPv4-only data **no smaller than text** (18.0 vs 18.0 MB). `INET4` is the right type for that: 39% smaller. |
-| `RETURNING` | One statement fewer per move (9 vs 10) and per "leave game" (5 vs 6). Server values come back with the insert. | Time on one machine: 1.69 vs 1.80 ms per move (6%). The gain grows with network distance (not measured). |
+| `RETURNING` | One statement fewer per move (9 vs 10) and per "leave game" (5 vs 6). Server values come back with the insert. With a **5 ms round trip** to the server, each move is **5.3 ms faster**: 0.98 of a round trip, the one statement saved. | On one machine it saves little: 1.69 vs 1.80 ms per move (6%). |
 | `CREATE OR REPLACE` | Schema script re-runs with no `DROP TABLE IF EXISTS` list to keep in sync. | No speed difference (0.08 vs 0.12 s). It destroys data like `DROP` does. |
 | Instant `ALTER` | Adding a column to 300,000 rows while the game writes: **0.006 s, live writes wait 3.5 ms**. The old `COPY` way takes 0.91 s and **blocks every write for 913 ms**. | An instant `DROP COLUMN` **keeps the disk space** (46.6 MB stays 46.6 MB) until a rebuild. Rarely, an instant change still waits about 0.1 s for a lock. |
 
@@ -157,8 +157,8 @@ app/          web.py, game.py, repo_common.py, repo_modern.py, repo_baseline.py,
               db.py (settings from .env), schema.py, setup.py, init_db.py, templates/
 sql/          setup.sql (databases), modern.sql, baseline.sql, seed.sql
 examples/     five paste-ready feature examples
-bench/        benchmark.py: every measurement in this README
-tests/        test_all.py: 42 tests, run against both versions
+bench/        benchmark.py: every measurement in this README; latency.py: the network-delay relay
+tests/        test_all.py: 43 tests, run against both versions
 docs/         make_screenshots.py, screenshots/
 .github/      workflows/tests.yml: CI
 ```
@@ -175,9 +175,10 @@ Safety: every value goes into SQL as a `%s` parameter. Identifiers that cannot b
 4. **Network search:** a wide network (`10.0.0.0/8`, 40% of rows) and a narrow one (`10.1.0.0/16`, 342 rows), each with `EXPLAIN`, plus a distinct-address count. Both versions return the same rows, so the times compare equal work.
 5. **IPv4-only storage:** 200,000 IPv4 addresses as `VARCHAR(15)`, `INET6` and `INET4`, each with an index.
 6. **Correctness:** 8 sample values queried with the SQL a developer would naturally write on each column type.
-7. **Schema change under load:** a 300,000-row table while a second connection keeps inserting rows, as the game does. `ADD COLUMN` and `DROP COLUMN` are timed with `ALGORITHM=INSTANT`, `INPLACE`, `INPLACE` + `FORCE` (a real online rebuild) and `COPY`. For each, we record the longest time a live write had to wait and the table size afterwards.
+7. **Network distance:** the same seeded games played through [`bench/latency.py`](bench/latency.py), a relay between app and server that holds every packet for half the chosen round trip in each direction. Delays of 0, 1 and 5 ms (same host, same rack, same region), 30 games per run, 3 runs. The real cost of one round trip through the relay is measured too (`SELECT 1`, median of 100), and the saving is expressed in those round trips. It simulates distance only, not bandwidth or packet loss.
+8. **Schema change under load:** a 300,000-row table while a second connection keeps inserting rows, as the game does. `ADD COLUMN` and `DROP COLUMN` are timed with `ALGORITHM=INSTANT`, `INPLACE`, `INPLACE` + `FORCE` (a real online rebuild) and `COPY`. For each, we record the longest time a live write had to wait and the table size afterwards.
 
-Reproduce: `python -m bench.benchmark` (about 6 minutes, recreates the tables). Smaller and faster: `BENCH_GAMES=20000 BENCH_LOGINS=40000 BENCH_MIGRATION_ROWS=100000 BENCH_REPEATS=2 python -m bench.benchmark`. CI runs exactly that on a fresh machine for every push and keeps the report as a download.
+Reproduce: `python -m bench.benchmark` (about 11 minutes, recreates the tables). Only the network test: `python -m bench.benchmark --latency-only` (about 5 minutes). Smaller and faster: `BENCH_GAMES=20000 BENCH_LOGINS=40000 BENCH_MIGRATION_ROWS=100000 BENCH_LATENCY_GAMES=10 BENCH_REPEATS=2 python -m bench.benchmark`. CI runs exactly that on a fresh machine for every push and keeps the report as a download.
 
 ## Results
 
@@ -211,6 +212,16 @@ There are two effects. The **type** saves 38% (16 bytes instead of 36). The **so
 | Time per move (ms) | 1.69 ± 0.06 | 1.80 ± 0.10 |
 
 Creating a game costs the same: `RETURNING` gives back the server's UUID, but the baseline makes its UUID in Python and never needs to ask.
+
+**The same moves when each round trip costs more** (30 games per run, median ± sd of 3 runs)
+
+| Added delay | Measured round trip | Modern (ms per move) | Baseline (ms per move) | Saved per move | Saved, in round trips |
+|---|---|---|---|---|---|
+| 0 ms | 0.14 ms | 2.59 ± 0.12 | 3.33 ± 0.19 | 0.74 ms | – |
+| 1 ms | 1.49 ms | 15.72 ± 0.14 | 16.72 ± 0.10 | 1.00 ms | 0.67 |
+| 5 ms | 5.40 ms | 57.25 ± 0.46 | 62.57 ± 0.47 | 5.32 ms | **0.98** |
+
+The saving grows with distance, and at 5 ms it is almost exactly one round trip per move: the one statement `RETURNING` removes. At 1 ms the relay's own timing jitter is about as large as the effect, so that row is less precise. The 0 ms row is slower than the direct numbers above because the relay itself costs time.
 
 **Network search and distinct addresses (200,000 logins)**
 
@@ -263,7 +274,7 @@ With `COPY`, the longest wait equals the whole change: every write from the game
 
 **`INET6`: use it** whenever you search, sort, group or count by address. That is where text is silently wrong. **Not to save space** on IPv4-heavy data: it is no smaller than text there. **Use `INET4`** for IPv4-only columns: 4 bytes, the same correctness, 39% smaller.
 
-**`RETURNING`: use it** whenever you need values the server fills in (an id, a timestamp, a generated UUID), when inserting many rows at once (`LAST_INSERT_ID()` only gives the first id), or when you need to know what a `DELETE` removed. **It matters little** when the database is on the same machine as the app (6% here). It helps most when each round trip is slow.
+**`RETURNING`: use it** whenever you need values the server fills in (an id, a timestamp, a generated UUID), when inserting many rows at once (`LAST_INSERT_ID()` only gives the first id), or when you need to know what a `DELETE` removed. **It matters little** when the database is on the same machine as the app (6% here). It matters more the farther away the server is: we measured one saved round trip per move, 5.3 ms at a 5 ms round trip.
 
 **`CREATE OR REPLACE`: use it** in set-up scripts, migrations for empty tables, views and procedures, anywhere a script must be re-runnable. **Never** on a table holding data you need: it drops the old table and its rows.
 
@@ -273,7 +284,7 @@ With `COPY`, the longest wait equals the whole change: every write from the game
 
 Found while building this, on MariaDB 10.11 (and 11.8 in CI):
 
-- **Plain IPv4 text in `INET6` behaves differently by version.** MariaDB 10.11 refuses `'10.0.0.9'` (`Incorrect inet6 value`); our CI run on **11.8 accepted it**. Code that depends on either behaviour breaks on the other version, and a network search only finds rows stored in the same form it searches for. So the app never relies on it: `to_inet6()` in [`app/repo_modern.py`](app/repo_modern.py) always sends the IPv4-mapped form `::ffff:a.b.c.d`. Tested on both versions in `test_inet6_and_plain_ipv4_text_depends_on_the_version`, which also prints what the server stored.
+- **Plain IPv4 text in `INET6` behaves differently by version.** MariaDB 10.11 refuses `'10.0.0.9'` (`Incorrect inet6 value`); our CI run on **11.8 accepted it**. The cause is a deliberate change in **MariaDB 11.3**, [MDEV-31626](https://jira.mariadb.org/browse/MDEV-31626) "implement inet4->inet6 cast", which lets IPv4 values be inserted into `INET6` columns ([`INET4` docs](https://mariadb.com/docs/server/reference/data-types/string-data-types/inet4)). It is documented, but easy to miss when upgrading: code written on 11.3+ that inserts plain IPv4 fails on 10.x, and a network search only finds rows stored in the same form it searches for. So the app never relies on it: `to_inet6()` in [`app/repo_modern.py`](app/repo_modern.py) always sends the IPv4-mapped form `::ffff:a.b.c.d`, which every version accepts and stores the same way. Tested on both versions in `test_inet6_and_plain_ipv4_text_depends_on_the_version`, which also prints what the server stored.
 - **No `UPDATE ... RETURNING`** on 10.11: only `INSERT`, `INSERT ... SELECT`, `REPLACE` and `DELETE` support it, so a move still needs a separate `UPDATE` for the player's square.
 - **`UUID()` is predictable** (see above); `UUID_v4()` and `UUID_v7()` arrive in 11.7.
 - **`ALGORITHM=INPLACE` may silently be instant.** To measure (or force) a real online rebuild you must add `FORCE`.
@@ -281,15 +292,17 @@ Found while building this, on MariaDB 10.11 (and 11.8 in CI):
 - **Instant `DROP COLUMN` keeps the space** until the table is rebuilt (measured: 46.6 MB before and after).
 - **`ALGORITHM=INSTANT` cannot change a column's type**: error 1846, *Cannot change column type. Try ALGORITHM=COPY*. Tested in `test_instant_alter_refuses_what_it_cannot_do`.
 
-Not measured: a real network between app and database (where `RETURNING` helps most), tables of many millions of rows, and machines other than the one above and the CI runners.
+Not measured: a real network between two machines (we simulate distance with a delay relay, which leaves out bandwidth, packet loss and TLS), tables of many millions of rows, and machines other than the one above and the CI runners.
 
 ## Tests and CI
 
 ```bash
-python -m unittest -v
+python -m pytest -v          # or, without pytest: python -m unittest -v
 ```
 
-**42 tests**, run against **both** versions where they apply: the game rules (ladders, snakes, exact landing, winning, turn order), rollback of a half-finished move, the schema constraints, the web app end to end (a full game, error messages, the comparison page), statement counts per move, the IP queries, `RETURNING`, the instant-`ALTER` refusal, the setup command, and **every paste-ready example**. Line coverage of `app/` is **86%** (`python -m coverage run --source=app -m unittest && python -m coverage report`). The tests use their own databases (`snl_test_modern`, `snl_test_baseline`), never the game's.
+`pytest` and `coverage` are in `requirements.txt`, so this works from a fresh clone.
+
+**43 tests**, run against **both** versions where they apply: the game rules (ladders, snakes, exact landing, winning, turn order), rollback of a half-finished move, the schema constraints, the web app end to end (a full game, error messages, the comparison page), statement counts per move, the IP queries, `RETURNING`, the instant-`ALTER` refusal, the setup command, the network-delay relay, and **every paste-ready example**. Line coverage of `app/` is **86%** (`python -m coverage run --source=app -m pytest && python -m coverage report`). The tests use their own databases (`snl_test_modern`, `snl_test_baseline`), never the game's.
 
 [CI](.github/workflows/tests.yml) runs on every push on a fresh Ubuntu machine with MariaDB 10.11 (and 11.8, allowed to fail). It runs the one-command setup, all tests with coverage, and a smaller benchmark, and keeps the benchmark report as a downloadable artifact. That shows the findings reproduce on a machine other than ours.
 

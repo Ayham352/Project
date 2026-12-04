@@ -34,6 +34,16 @@ Data: 100,000 games (2 seats each), 200,000 logins, 300 games played move by mov
 | Leave a game | 5 | 6 |
 | Time per move (ms, 5,687 moves) | 1.689 ± 0.055 | 1.796 ± 0.095 |
 
+### 4b. One move when each round trip to the server costs more (30 games per run, median ± sd)
+
+Simulated with `bench/latency.py`, a relay that delays every packet. "Measured round trip" is one `SELECT 1` through the relay (median of 100).
+
+| Added delay | Measured round trip | Modern (ms per move) | Baseline (ms per move) | Saved per move | Saved, in round trips |
+|---|---|---|---|---|---|
+| 0 ms | 0.14 ms | 2.59 ± 0.12 | 3.33 ± 0.19 | 0.74 ms | – |
+| 1 ms | 1.49 ms | 15.72 ± 0.14 | 16.72 ± 0.10 | 1.00 ms | 0.67 |
+| 5 ms | 5.40 ms | 57.25 ± 0.46 | 62.57 ± 0.47 | 5.32 ms | 0.98 |
+
 ### 5. Network search and distinct addresses (200,000 logins)
 
 | | Modern | Baseline |

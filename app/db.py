@@ -15,8 +15,11 @@ def _load_dotenv(path=".env"):
 
 _load_dotenv()
 
-def connect(mode):
-    """Open a connection to snl_modern or snl_baseline."""
+def connect(mode, host=None, port=None):
+    """Open a connection to snl_modern or snl_baseline.
+
+    host/port override the settings (the benchmark uses them to go through
+    its network-delay relay, bench/latency.py)."""
     if mode not in ("modern", "baseline"):
         raise ValueError("mode must be 'modern' or 'baseline'")
     settings = dict(
@@ -25,17 +28,19 @@ def connect(mode):
         database=os.environ.get(f"DB_NAME_{mode.upper()}", f"snl_{mode}"),
         autocommit=True,
     )
-    if os.environ.get("DB_SOCKET"):
+    if host is not None:
+        settings["host"], settings["port"] = host, port
+    elif os.environ.get("DB_SOCKET"):
         settings["unix_socket"] = os.environ["DB_SOCKET"]
     else:
         settings["host"] = os.environ.get("DB_HOST", "localhost")
         settings["port"] = int(os.environ.get("DB_PORT", "3306"))
     return mysql.connector.connect(**settings)
 
-def get_repo(mode):
+def get_repo(mode, host=None, port=None):
     """Return the repository class for the chosen version."""
     if mode == "modern":
         from app.repo_modern import ModernRepo
-        return ModernRepo(connect(mode))
+        return ModernRepo(connect(mode, host, port))
     from app.repo_baseline import BaselineRepo
-    return BaselineRepo(connect(mode))
+    return BaselineRepo(connect(mode, host, port))

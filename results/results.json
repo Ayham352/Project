@@ -1159,5 +1159,102 @@
     "modern": 49,
     "baseline": 63,
     "shared": 119
+  },
+  "latency": {
+    "rtts_ms": [
+      0,
+      1,
+      5
+    ],
+    "games_per_run": 30,
+    "runs": {
+      "0": {
+        "modern": {
+          "ms_per_move": {
+            "median": 2.5894,
+            "stdev": 0.1243,
+            "runs": [
+              2.4463,
+              2.5894,
+              2.694
+            ]
+          },
+          "moves_per_run": 625
+        },
+        "baseline": {
+          "ms_per_move": {
+            "median": 3.3301,
+            "stdev": 0.1903,
+            "runs": [
+              3.4113,
+              3.3301,
+              3.0486
+            ]
+          },
+          "moves_per_run": 625
+        },
+        "saved_ms": 0.7406999999999999,
+        "measured_rtt_ms": 0.13721549998990668,
+        "saved_in_round_trips": 5.398078205847622
+      },
+      "1": {
+        "modern": {
+          "ms_per_move": {
+            "median": 15.7183,
+            "stdev": 0.144,
+            "runs": [
+              15.8873,
+              15.6008,
+              15.7183
+            ]
+          },
+          "moves_per_run": 625
+        },
+        "baseline": {
+          "ms_per_move": {
+            "median": 16.7217,
+            "stdev": 0.1029,
+            "runs": [
+              16.8704,
+              16.6729,
+              16.7217
+            ]
+          },
+          "moves_per_run": 625
+        },
+        "saved_ms": 1.0033999999999992,
+        "measured_rtt_ms": 1.4918714999794247,
+        "saved_in_round_trips": 0.6725780337072179
+      },
+      "5": {
+        "modern": {
+          "ms_per_move": {
+            "median": 57.2535,
+            "stdev": 0.4621,
+            "runs": [
+              56.6617,
+              57.2535,
+              57.5724
+            ]
+          },
+          "moves_per_run": 625
+        },
+        "baseline": {
+          "ms_per_move": {
+            "median": 62.5725,
+            "stdev": 0.4708,
+            "runs": [
+              63.2865,
+              62.398,
+              62.5725
+            ]
+          },
+          "moves_per_run": 625
+        },
+        "saved_ms": 5.3189999999999955,
+        "measured_rtt_ms": 5.403304499964179,
+        "saved_in_round_trips": 0.9843976033620274
+      }
+    }
   }
 }
