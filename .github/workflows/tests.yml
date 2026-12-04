@@ -40,7 +40,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python packages
-        run: pip install -r requirements.txt coverage
+        run: pip install -r requirements.txt
 
       - name: One-command setup (databases, user, tables)
         env:
@@ -52,7 +52,7 @@ jobs:
 
       - name: Tests (both versions) with coverage
         run: |
-          python -m coverage run --source=app -m unittest -v
+          python -m coverage run --source=app -m pytest -v
           python -m coverage report -m
 
       - name: Small benchmark run (same harness, smaller data)
@@ -62,6 +62,7 @@ jobs:
           BENCH_PLAYED: "50"
           BENCH_MIGRATION_ROWS: "100000"
           BENCH_REPEATS: "2"
+          BENCH_LATENCY_GAMES: "10"
         run: python -m bench.benchmark
 
       - name: Keep the benchmark results
